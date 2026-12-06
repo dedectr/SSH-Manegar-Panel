@@ -1,0 +1,1 @@
+fazer um panel pra controlar o dispozitivo via ssh

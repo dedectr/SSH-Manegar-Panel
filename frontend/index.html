@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="PanelSSH — execute comandos remotos via SSH em um painel simples e rápido.">
+    <title>PanelSSH — Console remoto</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230b0f14'/%3E%3Cpath d='m7 9 3 3-3 3M13 15h4' stroke='%2322d3ee' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="bg" aria-hidden="true">
+        <div class="glow glow-1"></div>
+        <div class="glow glow-2"></div>
+        <div class="glow glow-3"></div>
+        <div class="grid-overlay"></div>
+    </div>
+
+    <div class="app">
+        <header class="topbar">
+            <div class="brand">
+                <span class="logo">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2.5" y="4" width="19" height="16" rx="3"/>
+                        <path d="m7 9 3 3-3 3"/>
+                        <path d="M12.5 15H17"/>
+                    </svg>
+                </span>
+                <div class="brand-text">
+                    <h1>Panel<span>SSH</span></h1>
+                    <p>console remoto</p>
+                </div>
+            </div>
+            <div class="status" id="status" data-state="idle">
+                <span class="status-dot"></span>
+                <span id="status-text">Pronto</span>
+            </div>
+        </header>
+
+        <main class="layout">
+            <aside class="card panel-connection">
+                <div class="card-head">
+                    <h2>Conexão</h2>
+                    <span class="tag">SSH</span>
+                </div>
+
+                <form id="conn-form" autocomplete="off" novalidate>
+                    <div class="field">
+                        <label for="ip">Host / IP</label>
+                        <input id="ip" name="ip" type="text" placeholder="192.168.0.10" spellcheck="false" inputmode="url">
+                    </div>
+
+                    <div class="field-row">
+                        <div class="field">
+                            <label for="porta">Porta</label>
+                            <input id="porta" name="porta" type="number" min="1" max="65535" value="22" inputmode="numeric">
+                        </div>
+                        <div class="field">
+                            <label for="user">Usuário</label>
+                            <input id="user" name="user" type="text" placeholder="root" spellcheck="false" autocapitalize="off">
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label for="password">Senha</label>
+                        <div class="password-wrap">
+                            <input id="password" name="password" type="password" placeholder="••••••••">
+                            <button type="button" class="reveal" id="toggle-pass" aria-label="Mostrar senha" title="Mostrar senha">
+                                <svg class="icon eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+                                    <circle cx="12" cy="12" r="3"/>
+                                </svg>
+                                <svg class="icon eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="m3 3 18 18"/>
+                                    <path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.8 17.8 0 0 1-3.1 4"/>
+                                    <path d="M6.4 6.4A17.5 17.5 0 0 0 2 12s3.5 7 10 7a11 11 0 0 0 4.6-1"/>
+                                    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <p class="note">
+                        A chave do host precisa existir em <code>~/.ssh/known_hosts</code>.
+                    </p>
+                </form>
+            </aside>
+
+            <section class="card panel-terminal" id="terminal-card">
+                <div class="terminal-head">
+                    <div class="dots" aria-hidden="true">
+                        <span class="dot-red"></span>
+                        <span class="dot-yellow"></span>
+                        <span class="dot-green"></span>
+                    </div>
+                    <span class="terminal-title">dev@remote — terminal</span>
+                    <button type="button" class="ghost" id="clear">Limpar</button>
+                </div>
+
+                <div class="terminal" id="output" role="log" aria-live="polite" aria-label="Saída dos comandos">
+                    <div class="line muted">PanelSSH pronto. Preencha a conexão e execute um comando.</div>
+                </div>
+
+                <form class="command-bar" id="cmd-form" autocomplete="off">
+                    <span class="prompt" aria-hidden="true">$</span>
+                    <input id="command" type="text" placeholder="uptime" spellcheck="false" autocapitalize="off" aria-label="Comando a executar">
+                    <button type="submit" class="run" id="run-btn">
+                        <span class="btn-label">Executar</span>
+                        <span class="spinner" aria-hidden="true"></span>
+                    </button>
+                </form>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> executa</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span>conexão direta via SSH</span>
+        </footer>
+    </div>
+
+    <script src="js/app.js"></script>
+</body>
+</html>

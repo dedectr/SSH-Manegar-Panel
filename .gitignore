@@ -1,0 +1,39 @@
+# Segredos: nunca subir o .env real
+.env
+.env.*
+!.env.example
+
+# Chaves e configurações SSH (known_hosts, chaves privadas)
+.ssh/
+known_hosts
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# Binários e saídas de build
+/PanelSSH
+/PanelSSH.exe
+*.exe
+*.test
+*.out
+/bin/
+/dist/
+
+# Editores e sistema
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Go
+go.work
+go.work.sum
+coverage.out
+*.prof
+
+# Frontend (reservado)
+node_modules/
+frontend/dist/
+frontend/build/
