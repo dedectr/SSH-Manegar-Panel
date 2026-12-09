@@ -1,8 +1,8 @@
 package api
 
 import (
-	"PanelSSH/api/models"
-	"PanelSSH/api/ssh"
+	"github.com/dedectr/SSH-Manegar-Panel/api/models"
+	"github.com/dedectr/SSH-Manegar-Panel/api/ssh"
 	"net/http"
 
 	"github.com/gin-gonic/gin"

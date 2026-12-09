@@ -3,19 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="PanelSSH — execute comandos remotos via SSH em um painel simples e rápido.">
-    <title>PanelSSH — Console remoto</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230b0f14'/%3E%3Cpath d='m7 9 3 3-3 3M13 15h4' stroke='%2322d3ee' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <meta name="description" content="PanelSSH — painel de administração remota sobre SSH.">
+    <meta name="color-scheme" content="dark">
+    <title>PanelSSH — Administração remota</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230d1117'/%3E%3Cpath d='m7 9 3 3-3 3M13 15h4' stroke='%234d8df6' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
     <div class="bg" aria-hidden="true">
-        <div class="glow glow-1"></div>
-        <div class="glow glow-2"></div>
-        <div class="glow glow-3"></div>
         <div class="grid-overlay"></div>
     </div>
 
@@ -31,10 +26,10 @@
                 </span>
                 <div class="brand-text">
                     <h1>Panel<span>SSH</span></h1>
-                    <p>console remoto</p>
+                    <p>Administração remota</p>
                 </div>
             </div>
-            <div class="status" id="status" data-state="idle">
+            <div class="status" id="status" data-state="idle" role="status">
                 <span class="status-dot"></span>
                 <span id="status-text">Pronto</span>
             </div>
@@ -43,13 +38,13 @@
         <main class="layout">
             <aside class="card panel-connection">
                 <div class="card-head">
-                    <h2>Conexão</h2>
+                    <h2>Credenciais de conexão</h2>
                     <span class="tag">SSH</span>
                 </div>
 
                 <form id="conn-form" autocomplete="off" novalidate>
                     <div class="field">
-                        <label for="ip">Host / IP</label>
+                        <label for="ip">Host ou IP</label>
                         <input id="ip" name="ip" type="text" placeholder="192.168.0.10" spellcheck="false" inputmode="url">
                     </div>
 
@@ -84,24 +79,19 @@
                     </div>
 
                     <p class="note">
-                        A chave do host precisa existir em <code>~/.ssh/known_hosts</code>.
+                        O host precisa constar em <code>~/.ssh/known_hosts</code> com a chave pública correta.
                     </p>
                 </form>
             </aside>
 
-            <section class="card panel-terminal" id="terminal-card">
+            <section class="card panel-terminal" id="terminal-card" aria-labelledby="terminal-title">
                 <div class="terminal-head">
-                    <div class="dots" aria-hidden="true">
-                        <span class="dot-red"></span>
-                        <span class="dot-yellow"></span>
-                        <span class="dot-green"></span>
-                    </div>
-                    <span class="terminal-title">dev@remote — terminal</span>
-                    <button type="button" class="ghost" id="clear">Limpar</button>
+                    <span class="terminal-title" id="terminal-title">Terminal remoto</span>
+                    <button type="button" class="ghost" id="clear">Limpar saída</button>
                 </div>
 
                 <div class="terminal" id="output" role="log" aria-live="polite" aria-label="Saída dos comandos">
-                    <div class="line muted">PanelSSH pronto. Preencha a conexão e execute um comando.</div>
+                    <div class="line muted">Nenhuma sessão iniciada. Informe as credenciais e execute um comando.</div>
                 </div>
 
                 <form class="command-bar" id="cmd-form" autocomplete="off">
@@ -116,9 +106,9 @@
         </main>
 
         <footer class="footer">
-            <span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> executa</span>
-            <span class="sep" aria-hidden="true">·</span>
-            <span>conexão direta via SSH</span>
+            <span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> para executar</span>
+            <span class="sep" aria-hidden="true">|</span>
+            <span>Conexão direta via SSH</span>
         </footer>
     </div>
 

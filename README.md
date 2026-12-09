@@ -1,70 +1,179 @@
 # PanelSSH
 
-PanelSSH é um serviço HTTP desenvolvido em Go que permite a execução remota de comandos em um dispositivo por meio do protocolo SSH. O serviço expõe um endpoint REST que recebe as credenciais de acesso e o comando a ser executado, estabelece a conexão SSH, executa o comando e retorna sua saída.
+Painel web para execução de comandos remotos via SSH. O servidor em Go expõe uma API HTTPS e serve um frontend embutido no próprio binário, permitindo abrir um terminal remoto pelo navegador sem instalar nada no host de destino.
 
-> **Aviso de segurança:** a versão atual não implementa nenhum mecanismo de autenticação ou autorização no endpoint de execução. Qualquer cliente capaz de alcançar o serviço pode executar comandos no dispositivo de destino. Consulte a seção [Segurança](#segurança) antes de utilizar o projeto em qualquer ambiente.
+> [!WARNING]
+> O projeto **não possui autenticação**. Qualquer cliente que alcance a porta `9071` pode executar comandos na máquina de destino usando as credenciais enviadas no corpo da requisição. Use apenas em rede confiável (`localhost` ou VPN) e leia a seção [Segurança](#segurança) antes de expor o serviço.
 
 ## Sumário
 
-1. [Requisitos](#requisitos)
-2. [Instalação](#instalação)
-3. [Execução](#execução)
-4. [Documentação da API](#documentação-da-api)
-5. [Estrutura do projeto](#estrutura-do-projeto)
-6. [Segurança](#segurança)
-7. [Contribuição](#contribuição)
-8. [Licença](#licença)
+- [Visão geral](#visão-geral)
+- [Funcionalidades](#funcionalidades)
+- [Requisitos](#requisitos)
+- [Instalação](#instalação)
+- [Execução](#execução)
+- [Certificado TLS local](#certificado-tls-local)
+- [Comandos do Makefile](#comandos-do-makefile)
+- [API](#api)
+- [Estrutura do projeto](#estrutura-do-projeto)
+- [Segurança](#segurança)
+- [Limitações e roadmap](#limitações-e-roadmap)
+- [Contribuição](#contribuição)
+- [Licença](#licença)
+
+## Visão geral
+
+```
+Navegador  ──HTTPS──▶  PanelSSH (Go/Gin)  ──SSH──▶  Host de destino
+                        :9071                          :22 (ou outra porta)
+```
+
+O fluxo é simples:
+
+1. O navegador envia usuário, senha, host, porta e comando para `POST /cmd`.
+2. O servidor abre uma conexão SSH, valida a chave do host contra `~/.ssh/known_hosts`, executa o comando e devolve a saída combinada de `stdout` e `stderr`.
+3. O frontend exibe o resultado no terminal da página.
+
+Cada requisição abre e fecha a própria conexão SSH, ou seja, o servidor é stateless.
+
+## Funcionalidades
+
+- Terminal web com histórico de comandos (`↑` / `↓`) e atalho `Ctrl` + `Enter`.
+- Frontend embutido no binário (`embed`): o executável funciona em qualquer diretório.
+- HTTPS com certificado autoassinado gerado automaticamente no primeiro start.
+- Nome e chave persistidos localmente no navegador (a senha **nunca** é armazenada).
+- Instalação do certificado no trust store do sistema ou do Chrome/Chromium por linha de comando.
+- Verificação de host key via `known_hosts` — hosts desconhecidos são recusados.
+- Interface responsiva com suporte a `prefers-reduced-motion`.
 
 ## Requisitos
 
-- Go 1.27.4 ou superior, conforme declarado no arquivo `go.mod`.
-- Um dispositivo de destino acessível por SSH, com autenticação por usuário e senha habilitada.
-- Arquivo `~/.ssh/known_hosts` contendo a chave pública do dispositivo de destino.
+- Go 1.27.4 ou superior (conforme `go.mod`).
+- Host de destino com SSH habilitado e autenticação por senha.
+- Entrada do host em `~/.ssh/known_hosts` no servidor onde o PanelSSH roda.
 
 ## Instalação
 
-Clone o repositório e obtenha as dependências:
+### A partir do código-fonte
 
 ```bash
-git clone https://github.com/dedectr/SSH-Manegar-Panel PanelSSH
-cd PanelSSH
-go mod download
+git clone git@github.com:dedectr/SSH-Manegar-Panel.git
+cd SSH-Manegar-Panel
+make build        # gera bin/panelssh
 ```
+
+### Via `go install`
+
+Com o repositório público, o binário pode ser instalado direto do GitHub:
+
+```bash
+go install github.com/dedectr/SSH-Manegar-Panel@latest
+```
+
+O `go install` nomeia o executável a partir do último elemento do caminho do módulo, então o binário se chama `SSH-Manegar-Panel` e fica em `$(go env GOPATH)/bin`. Confirme que esse diretório está no seu `PATH`.
+
+Para instalar a versão local com o nome curto `panelssh`:
+
+```bash
+make install      # compila e grava em $(go env GOPATH)/bin/panelssh
+```
+
+> O frontend é embutido em tempo de compilação. Alterações em `frontend/` exigem um novo build.
 
 ## Execução
 
-Inicie o serviço com o comando:
-
 ```bash
+make run
+# ou
 go run .
 ```
 
-Por padrão, o serviço escuta na porta `9071` e responde por HTTP simples, sem TLS:
+O serviço sobe em `https://localhost:9071/`.
 
-```
-http://localhost:9071/
+No primeiro start, o par `cert.pem`/`key.pem` é criado em `~/.config/panelssh` (ou no diretório indicado por `PANELSSH_HOME` / `-cert-dir`). Execuções seguintes reaproveitam esses arquivos; se apenas um dos dois existir, o par é regenerado. Certificados deixados na raiz do repositório por versões antigas são copiados automaticamente para o novo diretório e não são mais usados.
+
+Flags disponíveis:
+
+| Flag            | Descrição                                                                   |
+|-----------------|-----------------------------------------------------------------------------|
+| `-version`      | Mostra a versão embutida no binário e sai.                                  |
+| `-cert-dir`     | Diretório dos certificados (padrão: `PANELSSH_HOME` ou `~/.config/panelssh`).|
+| `-trust`        | Instala o certificado no trust store do sistema e sai (requer root).         |
+| `-trust-chrome` | Instala o certificado no Chrome/Chromium do usuário e sai.                   |
+
+```bash
+./bin/panelssh -version
+sudo ./bin/panelssh -trust
+./bin/panelssh -trust-chrome
 ```
 
-## Documentação da API
+## Certificado TLS local
+
+O servidor usa um certificado autoassinado para `localhost`, `127.0.0.1` e `::1`, guardado em `~/.config/panelssh/cert.pem`. Isso significa que o navegador e o `curl` vão recusá-lo até que ele seja marcado como confiável. Três caminhos:
+
+**1. Confiar só naquela chamada**
+
+```bash
+curl --cacert ~/.config/panelssh/cert.pem https://localhost:9071/
+```
+
+**2. Confiar no sistema (recomendado para `curl` e apps nativos)**
+
+```bash
+sudo ./bin/panelssh -trust
+```
+
+O comando detecta a distribuição (Debian/Ubuntu, Arch, Fedora/RHEL), copia o certificado para o diretório de âncoras e roda a atualização do trust store.
+
+**3. Confiar no Chrome/Chromium**
+
+```bash
+sudo apt install libnss3-tools   # fornece o certutil
+./bin/panelssh -trust-chrome
+```
+
+No Firefox, ative `security.enterprise_roots.enabled` em `about:config` ou importe o `cert.pem` manualmente em *Configurações → Privacidade e segurança → Certificados*.
+
+O certificado tem validade de 1 ano. Para forçar a regeneração, use `make certs` e reinicie o serviço.
+
+## Comandos do Makefile
+
+| Comando       | O que faz                                                        |
+|---------------|------------------------------------------------------------------|
+| `make`        | Lista todos os alvos disponíveis.                                |
+| `make build`  | Compila `bin/panelssh` com versão injetada via `-ldflags`.       |
+| `make run`    | Executa com `go run`, sem gerar binário.                         |
+| `make install`| Compila e instala `panelssh` no `GOBIN`.                         |
+| `make check`  | Roda `fmt`, `vet` e `test`.                                      |
+| `make fmt`    | Formata o código com `gofmt`.                                    |
+| `make vet`    | Análise estática com `go vet`.                                   |
+| `make test`   | Executa a suíte de testes.                                       |
+| `make tidy`   | Sincroniza `go.mod` e `go.sum`.                                  |
+| `make certs`  | Remove o certificado de `~/.config/panelssh` (regenerado no próximo start).|
+| `make trust`  | Lembra o comando para confiar no certificado local.              |
+| `make clean`  | Remove `bin/`.                                                   |
+| `make version`| Mostra a versão calculada a partir do Git.                       |
+
+## API
 
 ### `POST /cmd`
 
-Estabelece uma conexão SSH com o dispositivo informado, executa o comando solicitado e encerra a conexão.
+Abre uma conexão SSH, executa o comando e encerra a conexão.
 
 **Corpo da requisição** (`application/json`):
 
-| Campo      | Tipo    | Obrigatório | Descrição                                      |
-|------------|---------|-------------|------------------------------------------------|
-| `user`     | string  | Sim         | Nome de usuário para autenticação SSH.         |
-| `ip`       | string  | Sim         | Endereço IP ou nome de host do dispositivo.    |
-| `password` | string  | Sim         | Senha para autenticação SSH.                   |
-| `porta`    | inteiro | Sim         | Porta do serviço SSH no dispositivo.           |
-| `COMMAND`  | string  | Sim         | Comando a ser executado no dispositivo.        |
+| Campo      | Tipo    | Obrigatório | Descrição                                    |
+|------------|---------|-------------|----------------------------------------------|
+| `user`     | string  | Sim         | Usuário da autenticação SSH.                 |
+| `ip`       | string  | Sim         | IP ou hostname do destino.                   |
+| `password` | string  | Sim         | Senha SSH.                                   |
+| `porta`    | inteiro | Sim         | Porta SSH do destino.                        |
+| `COMMAND`  | string  | Sim         | Comando executado no destino.                |
 
-Exemplo:
+**Exemplo:**
 
 ```bash
-curl -X POST http://localhost:9071/cmd \
+curl --cacert ~/.config/panelssh/cert.pem -X POST https://localhost:9071/cmd \
   -H "Content-Type: application/json" \
   -d '{
         "user": "usuario",
@@ -75,53 +184,70 @@ curl -X POST http://localhost:9071/cmd \
       }'
 ```
 
-**Resposta de sucesso** (`200 OK`):
+**Sucesso** — `200 OK`:
 
 ```json
 {
   "message": "OK",
-  "COMMAND": "saída combinada de stdout e stderr do comando"
+  "COMMAND": "saída combinada de stdout e stderr"
 }
 ```
 
-**Respostas de erro** (`400 Bad Request`):
+**Erros:**
 
-| Mensagem (`error`)                                          | Causa provável                                                        |
-|-------------------------------------------------------------|-----------------------------------------------------------------------|
-| `JSON inválido`                                             | O corpo não é JSON válido ou não corresponde ao formato esperado.     |
-| `Falha em Criar um server verifique as credencias`          | Falha ao conectar, autenticar ou validar a chave de host.             |
-| `Falha em Criar uma session`                                | Falha ao abrir a sessão SSH sobre a conexão estabelecida.            |
-| `Falha em executar o comando`                               | O comando retornou erro ou não pôde ser executado.                    |
+| Status | `error`                                              | Causa                                              |
+|--------|------------------------------------------------------|----------------------------------------------------|
+| `400`  | `JSON inválido`                                      | Corpo ausente ou fora do formato esperado.         |
+| `504`  | `Falha em Criar um server verifique as credencias`   | Falha de conexão, autenticação ou host key.        |
+| `502`  | `Falha em Criar uma session`                         | Conexão aberta, mas sessão SSH não criada.         |
+| `400`  | `Falha em executar o comando`                        | O comando falhou ou não pôde ser executado.        |
 
 ## Estrutura do projeto
 
 ```
-PanelSSH/
-├── main.go                  # Ponto de entrada; inicializa o servidor HTTP na porta 9071.
-├── Api/
-│   ├── Api.go               # Definição das rotas HTTP.
-│   └── Models/
-│       └── SSH.go           # Modelo de dados da requisição.
-├── sshManeger/
-│   └── SshConn.go           # Conexão SSH, abertura de sessão e execução de comandos.
-├── frontend/                # Reservado para a interface do painel (ainda não implementada).
-├── Objetivo.txt             # Descrição do objetivo do projeto.
+SSH-Manegar-Panel/
+├── main.go                     # Entrada: flags, embed do frontend, TLS e servidor
+├── api/
+│   ├── api.go                  # Rotas HTTP e validação do JSON
+│   ├── models/
+│   │   ├── SSH.go              # Payload do POST /cmd
+│   │   └── Certfiles.go        # Caminhos do certificado e da chave
+│   └── ssh/
+│       └── controllerssh.go    # Conexão, sessão e execução via golang.org/x/crypto/ssh
+├── tls/
+│   ├── certifica.go            # Geração do certificado autoassinado
+│   └── curlacess.go            # Client HTTP confiável, trust store do sistema e NSS
+├── frontend/
+│   ├── index.html              # Interface (embutida via //go:embed)
+│   ├── css/style.css           # Tema grafite, sem dependências externas
+│   └── js/app.js               # Validação, histórico e chamadas à API
+├── Makefile
 ├── go.mod
 └── go.sum
 ```
 
 ## Segurança
 
-- **Ausência de autenticação:** o endpoint `POST /cmd` não exige credenciais do cliente. Recomenda-se que o serviço seja executado apenas em interfaces de rede confiáveis, como `localhost`, ou protegido por um proxy reverso com autenticação.
-- **Transmissão sem criptografia no serviço:** o servidor HTTP não utiliza TLS. As senhas SSH trafegam em texto claro entre o cliente e o serviço. Utilize um proxy com TLS ou restrinja o acesso à rede local.
-- **Verificação de chave de host:** a conexão SSH valida a chave do dispositivo contra o arquivo `~/.ssh/known_hosts`. Conexões a hosts não registrados são recusadas.
-- **Caminho do arquivo `known_hosts`:** atualmente o caminho está fixado no código como `.ssh/known_hosts`. Em outros ambientes, esse valor deve ser ajustado antes da execução.
-- **Credenciais:** não registre senhas em logs nem as inclua em repositórios.
+- **Sem autenticação no painel:** `POST /cmd` aceita qualquer cliente que alcance a porta. Restrinja a `localhost`, use VPN ou coloque um proxy reverso com autenticação na frente.
+- **Senha em trânsito:** a senha SSH trafega no corpo da requisição. O HTTPS nativo do serviço protege o trecho navegador → servidor; para o trecho servidor → destino, a própria sessão SSH é criptografada.
+- **Senha em repouso:** o frontend guarda apenas host, porta e usuário no `localStorage`. A senha fica só na memória da página.
+- **Host key:** a validação usa `~/.ssh/known_hosts`. Hosts ausentes desse arquivo são recusados — adicione a chave antes (`ssh-keyscan`).
+- **Chave privada:** `key.pem` é criado com permissão `0600`.
+- **Logs:** o servidor não registra senhas, mas registra erros de handshake e de conexão.
+
+## Limitações e roadmap
+
+- [ ] Autenticação do painel (token ou login).
+- [ ] Suporte a chave SSH (sem senha) e `ssh-agent`.
+- [ ] Conexão persistente por sessão, em vez de abrir/fechar a cada comando.
+- [ ] Múltiplos hosts salvos.
+- [ ] Leitura de configuração por `.env` (o `.env.example` existe, mas ainda não é consumido).
+- [ ] Testes automatizados para a camada de API.
 
 ## Contribuição
 
-Contribuições são bem-vindas. Antes de enviar alterações, leia o guia [CONTRIBUTING.md](CONTRIBUTING.md).
+Contribuições são bem-vindas. Leia o [CONTRIBUTING.md](CONTRIBUTING.md) antes de abrir um pull request.
 
 ## Licença
 
-Este projeto é distribuído sob a licença MIT. Consulte o arquivo [LICENSE](LICENSE) para o texto completo.
+Distribuído sob a licença MIT. Consulte [LICENSE](LICENSE).

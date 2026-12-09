@@ -172,7 +172,7 @@
             setStatus("done", "Concluído");
         } catch (error) {
             print(`✖ Não foi possível contatar a API: ${error.message}`, "err");
-            print("Verifique se o main.go está rodando em http://localhost:9071", "muted");
+            print("Verifique se o servidor está rodando em https://localhost:9071", "muted");
             setStatus("error", "Sem conexão");
         } finally {
             busy = false;

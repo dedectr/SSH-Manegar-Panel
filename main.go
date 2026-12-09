@@ -1,44 +1,144 @@
 package main
 
 import (
-	"PanelSSH/api"
-	"PanelSSH/api/models"
-	tlls "PanelSSH/tls"
+	"embed"
 	"errors"
+	"flag"
 	"fmt"
+	"io/fs"
 	"log"
+	"net/http"
 	"os"
+	"path/filepath"
+
+	"github.com/dedectr/SSH-Manegar-Panel/api"
+	"github.com/dedectr/SSH-Manegar-Panel/api/models"
+	tlls "github.com/dedectr/SSH-Manegar-Panel/tls"
 
 	"github.com/gin-gonic/gin"
 )
 
+// version é injetada no build: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
+// O frontend viaja dentro do binário, então `go install` funciona em qualquer
+// diretório — não depende do CWD nem de arquivos soltos ao lado do executável.
+//
+//go:embed all:frontend
+var frontendFS embed.FS
+
 func main() {
-	router := gin.Default()
-	filesCert := &models.Certfiles{
-		Key:  "key.pem",
-		Cert: "cert.pem",
+	trustSystem := flag.Bool("trust", false, "instala o certificado local no trust store do sistema (precisa de root) e sai")
+	trustChrome := flag.Bool("trust-chrome", false, "instala o certificado local no Chrome/Chromium do usuário e sai")
+	showVersion := flag.Bool("version", false, "mostra a versão e sai")
+	certDirFlag := flag.String("cert-dir", "", "diretório dos certificados TLS (padrão: PANELSSH_HOME ou ~/.config/panelssh)")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("PanelSSH", version)
+		return
+	}
+
+	// Release: desliga o modo debug e os avisos de desenvolvimento do Gin.
+	gin.SetMode(gin.ReleaseMode)
+
+	filesCert, err := certFiles(*certDirFlag)
+	if err != nil {
+		log.Fatalf("Erro ao resolver o diretório de certificados: %v", err)
 	}
 
 	if err := ensureCertificates(filesCert); err != nil {
 		log.Fatalf("Erro ao preparar os certificados TLS: %v", err)
 	}
 
-	// Frontend: entrega a página e os arquivos estáticos.
-	router.StaticFile("/", "./frontend/index.html")
-	router.Static("/css", "./frontend/css")
-	router.Static("/js", "./frontend/js")
+	if *trustSystem {
+		if err := tlls.InstallSystemTrust(filesCert.Cert, tlls.LocalCertName); err != nil {
+			log.Fatalf("Erro ao instalar no trust store do sistema: %v", err)
+		}
+		log.Println("Certificado instalado no trust store do sistema. curl e browsers que usam a base do sistema já aceitam localhost.")
+		return
+	}
+
+	if *trustChrome {
+		if err := tlls.InstallChromeTrust(filesCert.Cert, tlls.LocalCertName); err != nil {
+			log.Fatalf("Erro ao instalar no Chrome/Chromium: %v", err)
+		}
+		log.Println("Certificado instalado no Chrome/Chromium. Reinicie o navegador para valer.")
+		return
+	}
+
+	router := gin.Default()
+	// Não confia em X-Forwarded-For de qualquer origem.
+	if err := router.SetTrustedProxies(nil); err != nil {
+		log.Fatalf("Erro ao configurar proxies confiáveis: %v", err)
+	}
+
+	web, err := fs.Sub(frontendFS, "frontend")
+	if err != nil {
+		log.Fatalf("Erro ao carregar o frontend embutido: %v", err)
+	}
+	router.StaticFS("/", http.FS(web))
 
 	// API: POST /cmd
 	api.Rotas(router)
 
-	fmt.Println("PanelSSH rodando em https://localhost:9071/")
-	if err := router.RunTLS(":9071", filesCert.Cert, filesCert.Key); err != nil {
-		fmt.Println("Erro ao iniciar o servidor:", err)
+	if !tlls.SystemTrusted(filesCert.Cert) {
+		log.Println("Aviso:", tlls.TrustHint(filesCert.Cert))
 	}
+
+	log.Printf("PanelSSH %s rodando em https://localhost:9071/", version)
+	if err := router.RunTLS(":9071", filesCert.Cert, filesCert.Key); err != nil {
+		log.Fatalf("Erro ao iniciar o servidor: %v", err)
+	}
+}
+
+const (
+	certFileName = "cert.pem"
+	keyFileName  = "key.pem"
+)
+
+// certFiles resolve o diretório de certificados e devolve os caminhos absolutos.
+func certFiles(override string) (*models.Certfiles, error) {
+	dir, err := resolveCertDir(override)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("criando %s: %w", dir, err)
+	}
+
+	return &models.Certfiles{
+		Cert: filepath.Join(dir, certFileName),
+		Key:  filepath.Join(dir, keyFileName),
+	}, nil
+}
+
+// resolveCertDir usa, nesta ordem: -cert-dir, PANELSSH_HOME e o diretório de
+// configuração do usuário (no Linux, ~/.config/panelssh).
+func resolveCertDir(override string) (string, error) {
+	if override != "" {
+		return filepath.Abs(override)
+	}
+
+	if env := os.Getenv("PANELSSH_HOME"); env != "" {
+		return filepath.Abs(env)
+	}
+
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("descobrindo o diretório de configuração: %w", err)
+	}
+
+	return filepath.Join(base, "panelssh"), nil
 }
 
 // ensureCertificates gera o par cert/key apenas quando algum dos dois falta.
 func ensureCertificates(files *models.Certfiles) error {
+	if err := migrateLegacyCertificates(files); err != nil {
+		return err
+	}
+
 	certMissing, err := fileMissing(files.Cert)
 	if err != nil {
 		return err
@@ -49,7 +149,7 @@ func ensureCertificates(files *models.Certfiles) error {
 		return err
 	}
 
-	// Cert e chave sao um par: se qualquer um faltar, regenera os dois.
+	// Cert e chave são um par: se qualquer um faltar, regenera os dois.
 	if !certMissing && !keyMissing {
 		return nil
 	}
@@ -72,4 +172,45 @@ func fileMissing(path string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("verificando %s: %w", path, err)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// migrateLegacyCertificates copia o par criado por versões antigas na raiz do
+// repositório para o diretório de configuração. Copiar (em vez de mover)
+// preserva a confiança já registrada no certificado e evita perda de arquivo.
+func migrateLegacyCertificates(files *models.Certfiles) error {
+	if files.Cert == certFileName && files.Key == keyFileName {
+		return nil
+	}
+	if fileExists(files.Cert) || fileExists(files.Key) {
+		return nil
+	}
+	if !fileExists(certFileName) || !fileExists(keyFileName) {
+		return nil
+	}
+
+	if err := copyFile(certFileName, files.Cert, 0o644); err != nil {
+		return err
+	}
+	if err := copyFile(keyFileName, files.Key, 0o600); err != nil {
+		return err
+	}
+
+	log.Printf("Certificados antigos copiados de ./ para %s", filepath.Dir(files.Cert))
+	return nil
+}
+
+func copyFile(src, dst string, perm os.FileMode) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("lendo %s: %w", src, err)
+	}
+	if err := os.WriteFile(dst, data, perm); err != nil {
+		return fmt.Errorf("gravando %s: %w", dst, err)
+	}
+	return nil
 }
