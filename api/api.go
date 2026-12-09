@@ -1,7 +1,7 @@
 package api
 
 import (
-	"PanelSSH/Api/Models"
+	"PanelSSH/api/models"
 	"PanelSSH/sshManeger"
 	"net/http"
 
@@ -37,7 +37,7 @@ func Rotas(router *gin.Engine) {
 			})
 			return
 		}
-		defer sshN.Disconnect(conn)
+
 		excute, err := sshN.Execute(session, srv.COMMAND)
 		if err != nil {
 			ctx.JSON(http.StatusBadRequest, gin.H{

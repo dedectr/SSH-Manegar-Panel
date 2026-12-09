@@ -1,1 +1,7 @@
 fazer um panel pra controlar o dispozitivo via ssh
+
+- Objetivos dia 09/12 - 12/12
+
+1 - faz um implemento de se tiver chave ssh ele não pedir senha, 
+2 - e tbm fazer ele rodar em https
+3 - fazer uma interface mais "funcional"

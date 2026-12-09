@@ -1,7 +1,7 @@
 package main
 
 import (
-	"PanelSSH/Api"
+	"PanelSSH/api"
 	"fmt"
 
 	"github.com/gin-gonic/gin"
