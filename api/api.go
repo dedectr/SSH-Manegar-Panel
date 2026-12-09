@@ -2,7 +2,7 @@ package api
 
 import (
 	"PanelSSH/api/models"
-	"PanelSSH/sshManeger"
+	"PanelSSH/api/ssh"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -22,7 +22,7 @@ func Rotas(router *gin.Engine) {
 			return
 		}
 
-		sshN := sshmaneger.NewsshConfigRequest(srv.User, srv.IP, srv.Password, srv.Porta)
+		sshN := ssh.NewsshConfigRequest(srv.User, srv.IP, srv.Password, srv.Porta)
 		conn, err := sshN.ConnSSH()
 		if err != nil {
 			ctx.JSON(http.StatusGatewayTimeout, gin.H{

@@ -27,6 +27,11 @@ id_ed25519
 .DS_Store
 Thumbs.db
 
+# keys
+
+*cert.pem
+*key.pem
+
 # Go
 go.work
 go.work.sum
