@@ -89,11 +89,18 @@
             <section class="card panel-terminal" id="terminal-card" aria-labelledby="terminal-title">
                 <div class="terminal-head">
                     <span class="terminal-title" id="terminal-title">Terminal remoto</span>
-                    <button type="button" class="ghost" id="clear">Limpar saída</button>
+                    <span class="session-badge" id="session-badge" data-state="off" title="Sessão SSH persistente por usuário/host/porta">
+                        sessão: —
+                    </span>
+                    <div class="head-actions">
+                        <button type="button" class="ghost" id="end-session">Encerrar sessão</button>
+                        <button type="button" class="ghost" id="clear">Limpar saída</button>
+                    </div>
                 </div>
 
                 <div class="terminal" id="output" role="log" aria-live="polite" aria-label="Saída dos comandos">
                     <div class="line muted">Nenhuma sessão iniciada. Informe as credenciais e execute um comando.</div>
+                    <div class="line muted">Os comandos rodam na mesma shell: <code>cd</code> e variáveis sobrevivem entre execuções.</div>
                 </div>
 
                 <form class="command-bar" id="cmd-form" autocomplete="off">
@@ -108,9 +115,9 @@
         </main>
 
         <footer class="footer">
-            <span><kbd>Ctrl</kbd> + <kbd>Enter</kbd> para executar</span>
+            <span><kbd>Enter</kbd> executa · <kbd>↑</kbd> <kbd>↓</kbd> histórico</span>
             <span class="sep" aria-hidden="true">|</span>
-            <span>Conexão direta via SSH</span>
+            <span>Sessão SSH persistente por host</span>
         </footer>
     </div>
 

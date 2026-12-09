@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,11 +83,20 @@ func startTestSSHServer(t *testing.T, authorize func(xssh.PublicKey) bool) (int,
 					go func() {
 						defer channel.Close()
 						for req := range requests {
-							req.Reply(req.Type == "exec", nil)
-							if req.Type == "exec" {
+							switch req.Type {
+							case "exec":
+								req.Reply(true, nil)
 								channel.Write([]byte("ola\n"))
 								channel.SendRequest("exit-status", false, xssh.Marshal(struct{ Status uint32 }{0}))
 								return
+							case "shell":
+								// Shell real: as sessões persistentes do painel
+								// esperam um /bin/sh do outro lado.
+								req.Reply(true, nil)
+								rodaShellLocal(channel)
+								return
+							default:
+								req.Reply(false, nil)
 							}
 						}
 					}()
@@ -97,6 +107,33 @@ func startTestSSHServer(t *testing.T, authorize func(xssh.PublicKey) bool) (int,
 
 	port := listener.Addr().(*net.TCPAddr).Port
 	return port, hostSigner.PublicKey()
+}
+
+// rodaShellLocal liga o canal SSH a um /bin/sh de verdade, permitindo testar
+// cd, variáveis de ambiente, código de saída e stderr.
+func rodaShellLocal(channel xssh.Channel) {
+	cmd := exec.Command("/bin/sh")
+	cmd.Stdin = channel
+	cmd.Stdout = channel
+	cmd.Stderr = channel
+	cmd.Dir = "/"
+
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	println("DEBUG shell pid:", cmd.Process.Pid)
+
+	status := 0
+	if err := cmd.Wait(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			status = exitErr.ExitCode()
+		} else {
+			status = 1
+		}
+	}
+
+	channel.SendRequest("exit-status", false, xssh.Marshal(struct{ Status uint32 }{uint32(status)}))
 }
 
 // preparaHome cria um ~/.ssh temporário com known_hosts apontando para o host.

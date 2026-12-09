@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dedectr/SSH-Manegar-Panel/api"
 	"github.com/dedectr/SSH-Manegar-Panel/api/models"
@@ -34,6 +35,8 @@ func main() {
 	showVersion := flag.Bool("version", false, "mostra a versão e sai")
 	certDirFlag := flag.String("cert-dir", "", "diretório dos certificados TLS (padrão: PANELSSH_HOME ou ~/.config/panelssh)")
 	portFlag := flag.String("port", "9071", "porta de escuta do painel (ex.: 9071 ou :9071)")
+	cmdTimeout := flag.Duration("cmd-timeout", 60*time.Second, "tempo máximo por comando")
+	sessionIdle := flag.Duration("session-idle", 10*time.Minute, "inatividade até encerrar a sessão SSH")
 	flag.Parse()
 
 	if *showVersion {
@@ -81,8 +84,8 @@ func main() {
 	}
 	router.StaticFS("/", http.FS(web))
 
-	// API: POST /cmd
-	api.Rotas(router)
+	// API: POST /cmd e DELETE /session
+	api.Rotas(router, *cmdTimeout, *sessionIdle)
 
 	if !tlls.SystemTrusted(filesCert.Cert) {
 		log.Println("Aviso:", tlls.TrustHint(filesCert.Cert))

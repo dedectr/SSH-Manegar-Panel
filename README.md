@@ -16,18 +16,19 @@ Painel web para executar comandos em máquinas remotas via SSH, direto do navega
 5. [Instalação](#instalação)
 6. [Primeira execução](#primeira-execução)
 7. [Autenticação SSH](#autenticação-ssh)
-8. [Entendendo o certificado TLS](#entendendo-o-certificado-tls)
-9. [Flags de linha de comando](#flags-de-linha-de-comando)
-10. [Comandos do Makefile](#comandos-do-makefile)
-11. [A interface do painel](#a-interface-do-painel)
-12. [API](#api)
-13. [Estrutura do projeto](#estrutura-do-projeto)
-14. [Como estender o projeto](#como-estender-o-projeto)
-15. [Segurança](#segurança)
-16. [Solução de problemas](#solução-de-problemas)
-17. [Limitações e roadmap](#limitações-e-roadmap)
-18. [Contribuição](#contribuição)
-19. [Licença](#licença)
+8. [Sessão SSH persistente](#sessão-ssh-persistente)
+9. [Entendendo o certificado TLS](#entendendo-o-certificado-tls)
+10. [Flags de linha de comando](#flags-de-linha-de-comando)
+11. [Comandos do Makefile](#comandos-do-makefile)
+12. [A interface do painel](#a-interface-do-painel)
+13. [API](#api)
+14. [Estrutura do projeto](#estrutura-do-projeto)
+15. [Como estender o projeto](#como-estender-o-projeto)
+16. [Segurança](#segurança)
+17. [Solução de problemas](#solução-de-problemas)
+18. [Limitações e roadmap](#limitações-e-roadmap)
+19. [Contribuição](#contribuição)
+20. [Licença](#licença)
 
 ---
 
@@ -59,20 +60,27 @@ O caminho completo de um comando, passo a passo:
    - garante que `~/.ssh/known_hosts` existe (cria vazio se não existir);
    - monta os métodos de autenticação: **ssh-agent**, chaves de `~/.ssh` e, por último, **senha**;
    - usa `knownhosts.New(...)` como `HostKeyCallback`, ou seja, a chave do host é conferida contra o arquivo.
-5. **A sessão SSH é criada** e o comando é executado com `session.CombinedOutput(cmd)`, que junta `stdout` e `stderr` em uma única string.
-6. **O servidor responde** `200` com `{"message":"OK","COMMAND":"<saída>"}` ou um erro com status apropriado.
-7. **O frontend imprime** o comando e a saída no terminal da página, com o tempo de execução.
+5. **A camada de sessão** (`api/ssh/session.go`) procura uma shell viva para aquele `usuário@host:porta`. Se não existir, abre a conexão SSH e chama `Session.Shell()`; se existir, reaproveita.
+6. **O comando é enviado para a shell** seguido de um marcador aleatório: `printf '<marcador>%s\n' "$?"`. Tudo o que chegar antes do marcador é a saída; o número depois dele é o código de saída.
+7. **`exec 2>&1` na abertura da shell** une `stderr` ao `stdout`, então a saída aparece na ordem real em que o programa escreveu.
+8. **O servidor responde** `200` com `{"message":"OK","COMMAND":"<saída>","exit_code":0}` ou um erro com status apropriado.
+9. **O frontend imprime** o comando e a saída, mostra o código de saída e atualiza o selo de sessão.
 
 Consequências desse desenho (bom saber antes de usar):
 
-- **Latência**: cada comando paga o custo de abrir uma conexão SSH (handshake, autenticação, conhecidos por host). Para comandos rápidos, isso pode dominar o tempo total.
-- **Sem estado**: `cd /tmp` em um comando não afeta o próximo. Variáveis de ambiente também não persistem.
-- **Sem TTY**: a sessão não é interativa. Programas que exigem terminal (como `vim`, `less` ou `top` sem `-b`) não funcionam. Use variantes não interativas (`top -b -n 1`, `ls`, `systemctl status`, etc.).
-- **Sem timeout**: se o comando travar, a requisição fica aberta até o comando terminar ou a conexão cair.
+- **Latência**: só o primeiro comando paga handshake e autenticação. Os seguintes vão direto na shell já aberta — normalmente poucos milissegundos.
+- **Estado preservado**: `cd /tmp`, `export FOO=bar` e até funções definidas no shell sobrevivem entre comandos do mesmo host.
+- **Uma sessão por destino**: a chave é `usuário@host:porta`. Requisições do mesmo destino são serializadas, então duas abas no mesmo host entram em fila.
+- **Expiração por inatividade**: a shell é encerrada após `-session-idle` (padrão `10m`). O próximo comando simplesmente abre outra.
+- **Timeout por comando**: `-cmd-timeout` (padrão `60s`). Se estourar, a sessão é encerrada para não deixar processo travado do outro lado.
+- **Sem TTY**: a shell não é interativa. `vim`, `less` e `top` sem `-b` não funcionam; use `top -b -n 1`, `systemctl status`, etc.
+- **Cuidado com comandos que leem stdin**: a shell lê os próprios comandos da entrada padrão, então um programa que leia stdin sem argumento (por exemplo `cat` sozinho) pode engolir o marcador e travar até o timeout. Prefira `cat arquivo` ou `comando < /dev/null`.
 
 ## Funcionalidades
 
-- Terminal web com histórico de comandos (`↑` / `↓`), `Ctrl` + `Enter` e botão de limpar.
+- Terminal web com histórico de comandos (`↑` / `↓`), `Enter` e botão de limpar.
+- **Sessão SSH persistente**: `cd`, variáveis e funções sobrevivem entre comandos do mesmo host.
+- **Código de saída** de cada comando, exibido no terminal e devolvido pela API.
 - Frontend embutido no binário com `//go:embed` — funciona instalado em qualquer diretório.
 - HTTPS com certificado autoassinado gerado automaticamente no primeiro start.
 - Autenticação automática por **ssh-agent** e chaves de `~/.ssh` — a senha é opcional.
@@ -194,6 +202,56 @@ Se a chave não puder ser aberta, o log mostra o motivo (`Chave SSH ignorada (..
 
 Nada foi removido: se você preencher a senha e o servidor aceitar autenticação por senha, funciona como antes. O campo agora é **opcional**, porque chave e agente são tentados primeiro.
 
+## Sessão SSH persistente
+
+Os comandos não abrem uma conexão nova a cada execução: o painel mantém **uma shell viva por destino** e manda os comandos para ela. Na prática:
+
+```text
+$ cd /var/log
+$ pwd
+/var/log            ← sobreviveu ao comando anterior
+$ export AMBIENTE=producao
+$ echo $AMBIENTE
+producao            ← variável continua definida
+```
+
+Também funciona com múltiplas linhas:
+
+```bash
+for i in 1 2 3; do
+  echo "linha $i"
+done
+```
+
+### Como o painel sabe onde a saída termina
+
+Cada comando é seguido de uma linha com um marcador aleatório e o código de saída:
+
+```sh
+uptime
+printf '__PANELSSH_9f3c...__%s
+' "$?"
+```
+
+O leitor acumula tudo até encontrar o marcador. Isso evita depender de prompt, de `PS1` ou de tempo de silêncio — funciona igual em `sh`, `bash`, `zsh`, `ksh` e `dash`.
+
+### O que encerra a sessão
+
+| Situação | O que acontece |
+|----------|----------------|
+| `DELETE /session` (botão **Encerrar sessão**) | a shell é fechada na hora; o próximo comando abre outra |
+| `-session-idle` sem uso | a shell é fechada na próxima chamada |
+| `-cmd-timeout` estourado | o comando é abandonado e a shell é encerrada |
+| o servidor remoto derrubou a conexão | a próxima escrita falha; o painel abre outra sessão e repete **uma vez** |
+| o binário do painel reiniciou | todas as sessões se perdem (elas vivem só na memória) |
+
+### Detalhes que valem saber
+
+- **Nada é executado duas vezes por acidente**: a repetição automática só acontece quando a escrita falha antes de o comando ser entregue. Timeout nunca repete.
+- **Sem TTY**: programas de tela cheia não funcionam. `top -b -n 1`, `watch -n 1 comando` e afins funcionam.
+- **Shell do usuário**: o painel usa o shell de login do destino (normalmente `bash`). Ele precisa entender `$?` e `printf`, o que cobre as shells POSIX.
+- **Isolamento**: não há separação por navegador. Todos que abrirem o painel apontando para o mesmo `usuário@host:porta` compartilham a mesma shell. Sem autenticação no painel, isso é o esperado — mas vale ter em mente.
+
 ## Entendendo o certificado TLS
 
 Esta é a parte que mais confunde, então vale entender de verdade.
@@ -286,6 +344,8 @@ make run          # o próximo start gera um novo
 |------|-----------|
 | `-version` | Imprime a versão embutida no binário e sai. |
 | `-port <porta>` | Porta de escuta (padrão `9071`); aceita `9072` ou `:9072`. |
+| `-cmd-timeout <duração>` | Tempo máximo por comando (padrão `60s`). Estourou, a sessão é encerrada. |
+| `-session-idle <duração>` | Inatividade até fechar a shell (padrão `10m`). |
 | `-cert-dir <dir>` | Define o diretório dos certificados. |
 | `-trust` | Instala o certificado no trust store do sistema e sai (precisa de root). |
 | `-trust-chrome` | Instala o certificado no banco NSS do Chrome/Chromium e sai. |
@@ -293,6 +353,7 @@ make run          # o próximo start gera um novo
 ```bash
 ./bin/panelssh -version
 ./bin/panelssh -port 9072
+./bin/panelssh -cmd-timeout 30s -session-idle 5m
 ./bin/panelssh -cert-dir /tmp/lab-certs
 sudo ./bin/panelssh -trust
 ./bin/panelssh -trust-chrome
@@ -334,14 +395,16 @@ Ou seja: o binário compilado sabe de qual commit veio (`./bin/panelssh -version
 | **Usuário** | usuário SSH; salvo no `localStorage` |
 | **Senha** | opcional; vale como senha SSH ou passphrase da chave, e fica só na memória da página |
 | **Terminal** | saída dos comandos, com rolagem automática |
-| **Barra de comando** | `Enter` ou `Ctrl+Enter` executam o comando |
+| **Selo de sessão** | mostra `sessão: usuário@host:porta` quando existe uma shell viva |
+| **Encerrar sessão** | fecha a shell do host preenchido no formulário |
+| **Barra de comando** | `Enter` (ou `Ctrl+Enter`) executa o comando |
 | **Limpar saída** | apaga o histórico visual |
 | **Indicador de estado** | `Pronto`, `Executando…`, `Concluído`, `Falhou`, `Sem conexão`, `Faltam dados` |
 
 Atalhos:
 
-- `Ctrl` + `Enter` (ou `Cmd` + `Enter` no macOS) executa o comando.
-- `↑` / `↓` navegam pelo histórico de comandos enviados na sessão.
+- `Enter` executa; `Ctrl` + `Enter` (ou `Cmd` + `Enter` no macOS) também.
+- `↑` / `↓` navegam pelo histórico de comandos enviados nesta página.
 
 Cores das linhas: azul = comando enviado, cinza = saída, verde = sucesso, vermelho = erro, cinza-claro = dica.
 
@@ -349,7 +412,7 @@ Cores das linhas: azul = comando enviado, cinza = saída, verde = sucesso, verme
 
 ### `POST /cmd`
 
-Abre uma conexão SSH, executa o comando e fecha a conexão.
+Executa o comando na shell persistente do destino (abrindo-a se necessário).
 
 **Corpo** (`application/json`):
 
@@ -381,24 +444,49 @@ curl --cacert ~/.config/panelssh/cert.pem \
 ```json
 {
   "message": "OK",
-  "COMMAND": " 18:40:02 up 3 days,  2:11,  1 user,  load average: 0.08, 0.05, 0.01\n"
+  "COMMAND": " 18:40:02 up 3 days,  2:11,  1 user,  load average: 0.08, 0.05, 0.01\n",
+  "exit_code": 0
 }
 ```
+
+`COMMAND` traz `stdout` **e** `stderr` juntos, na ordem em que foram escritos. `exit_code` é o `$?` do comando — `0` é sucesso.
 
 **Erros:**
 
 | Status | `error` | Quando acontece |
 |--------|---------|-----------------|
 | `400` | `JSON inválido` | corpo ausente, malformado ou com tipo errado (a resposta inclui o campo `json` com o formato esperado) |
+| `400` | `comando vazio` | `COMMAND` ausente ou só com espaços |
 | `504` | `Falha ao conectar: verifique credenciais, chave SSH e known_hosts` | falha de conexão, autenticação ou host key não reconhecida |
-| `502` | `Falha em Criar uma session` | conectou, mas não conseguiu abrir a sessão |
-| `400` | `Falha em executar o comando` | o comando falhou na execução |
+| `504` | `Comando excedeu o tempo limite; a sessão foi encerrada` | passou de `-cmd-timeout` |
+| `502` | `Falha na sessão SSH` | conectou, mas a shell remota caiu ou não pôde ser aberta |
+
+Observação: um comando que termina com código diferente de zero **não** é erro HTTP — a resposta é `200` com `exit_code` preenchido. Isso permite tratar `grep` sem resultado ou `systemctl is-active` sem confundir com falha de infraestrutura.
 
 Exemplo de erro:
 
 ```json
 { "error": "JSON inválido", "json": "user,ip,password,porta,COMMAND" }
 ```
+
+### `DELETE /session`
+
+Encerra a shell persistente do destino. O próximo `POST /cmd` abre outra.
+
+```bash
+curl --cacert ~/.config/panelssh/cert.pem \
+  -X DELETE https://localhost:9071/session \
+  -H "Content-Type: application/json" \
+  -d '{"user":"usuario","ip":"192.168.0.10","porta":22}'
+```
+
+**Resposta** — `200 OK`:
+
+```json
+{ "message": "sessão encerrada" }
+```
+
+Encerrar um destino sem sessão aberta também responde `200` — a operação é idempotente.
 
 Testando com `jq`:
 
@@ -414,14 +502,15 @@ curl -s --cacert ~/.config/panelssh/cert.pem -X POST https://localhost:9071/cmd 
 SSH-Manegar-Panel/
 ├── main.go                     # entradas, flags, embed, TLS e loop do servidor
 ├── api/
-│   ├── api.go                  # rota POST /cmd e tradução de erros
+│   ├── api.go                  # rotas POST /cmd e DELETE /session
 │   ├── models/
 │   │   ├── SSH.go              # payload da requisição
 │   │   └── Certfiles.go        # caminhos de cert.pem e key.pem
 │   └── ssh/
-│       ├── controllerssh.go    # conexão, sessão e execução SSH
+│       ├── controllerssh.go    # conexão SSH e credenciais de host
+│       ├── session.go          # shell persistente, marcador, timeout e manager
 │       ├── auth.go             # agente, chaves de ~/.ssh e senha
-│       └── *_test.go           # testes de autenticação e handshake
+│       └── *_test.go           # testes de auth, handshake e sessão
 ├── tls/
 │   ├── certifica.go            # geração do certificado autoassinado
 │   └── curlacess.go            # client HTTP confiável, trust store e NSS
@@ -437,8 +526,9 @@ SSH-Manegar-Panel/
 O que cada arquivo faz:
 
 - **`main.go`** — lê as flags, decide onde ficam os certificados (com migração dos antigos), liga o modo `release` do Gin, embute e serve o frontend, registra as rotas e chama `RunTLS`.
-- **`api/api.go`** — recebe o JSON, aciona a camada SSH e converte cada falha em um status HTTP com mensagem.
-- **`api/ssh/controllerssh.go`** — o coração: `ConnSSH()`, `NewSessionSSH()`, `Execute()` e `Disconnect()`. Também garante `~/.ssh/known_hosts`.
+- **`api/api.go`** — recebe o JSON, aciona o gerenciador de sessões e converte cada falha em um status HTTP com mensagem.
+- **`api/ssh/controllerssh.go`** — `ConnSSH()`, `NewSessionSSH()`, `Execute()` e `Disconnect()` — a conexão crua. Também garante `~/.ssh/known_hosts`.
+- **`api/ssh/session.go`** — o coração do modo persistente: `Manager` (uma shell por destino), marcador aleatório, timeout, expiração por inatividade e reabertura automática.
 - **`api/ssh/auth.go`** — seleção de métodos de autenticação (`authMethods`), leitura de chaves (`keyAuth`), busca em `~/.ssh` (`keyFiles`) e conexão com o agent (`agentAuth`).
 - **`tls/certifica.go`** — gera chave RSA e certificado com SAN para `localhost`, `127.0.0.1` e `::1`.
 - **`tls/curlacess.go`** — utilitários para confiar no certificado: `LocalHTTPClient`, `SystemTrusted`, `InstallSystemTrust`, `InstallChromeTrust`.
@@ -498,6 +588,11 @@ O painel executa **qualquer** comando que o usuário SSH tenha permissão de rod
 | `open .../key.pem: permission denied` | `~/.config/panelssh` com dono errado (ex.: gerado com `sudo`) | `sudo chown -R $USER ~/.config/panelssh` |
 | Chrome continua reclamando após `-trust-chrome` | navegador não foi reiniciado | feche todas as janelas e abra de novo |
 | Comando interativo trava | sessão sem TTY | use versão não interativa (`top -b -n 1`) |
+| `Comando excedeu o tempo limite` | passou de `-cmd-timeout` (ou o comando ficou lendo stdin) | aumente `-cmd-timeout` ou use `comando < /dev/null` |
+| `cat` sozinho trava | leu stdin da shell e engoliu o marcador | use `cat arquivo` ou dê `< /dev/null` |
+| `cd` não parece valer | host, porta ou usuário diferentes entre os comandos | a sessão é por `usuário@host:porta`; confira o formulário |
+| Saída antiga aparece no primeiro comando | banner/motd do servidor | já é descartado na abertura; se persistir, `DELETE /session` |
+| `Falha na sessão SSH` | shell remota caiu ou foi encerrada | repita o comando; se persistir, `DELETE /session` |
 
 Dica de diagnóstico do certificado:
 
@@ -509,21 +604,24 @@ openssl s_client -connect localhost:9071 -CAfile ~/.config/panelssh/cert.pem < /
 
 Limitações conhecidas:
 
-- Sem autenticação no painel.
+- Sem autenticação no painel — quem abre a página e conhece as credenciais executa comandos.
 - Sem encaminhamento de agente (o agent só é usado para autenticar o painel).
-- Uma conexão SSH por comando (sem sessão persistente).
-- Sem TTY, logo sem comandos interativos.
-- Sem timeout configurável para comandos.
+- Sem TTY, logo sem comandos interativos (`vim`, `top`, `less`).
+- Comandos que leem stdin podem consumir o marcador e travar até o timeout.
+- A shell precisa entender `$?` e `printf` (shells POSIX em geral).
+- As sessões vivem só na memória: reiniciar o painel fecha todas.
 - O `.env.example` existe, mas o `.env` ainda **não** é lido.
 
 Roadmap:
 
 - [ ] Autenticação do painel (token ou login).
 - [x] Suporte a chave SSH e `ssh-agent`.
-- [ ] Sessão SSH persistente por aba.
+- [x] Sessão SSH persistente por `usuário@host:porta`.
+- [x] Timeout por comando e expiração por inatividade.
 - [ ] Múltiplos hosts salvos com apelidos.
-- [ ] Timeout e limite de saída configuráveis.
-- [x] Testes de autenticação e handshake SSH.
+- [ ] Limite de saída por comando.
+- [ ] Suporte a TTY opcional (comandos interativos).
+- [x] Testes de autenticação, handshake e sessão.
 - [ ] Testes de HTTP para a camada de API.
 - [ ] Configuração via `.env`.
 

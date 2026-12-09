@@ -12,6 +12,8 @@
         connForm: document.getElementById("conn-form"),
         runBtn: document.getElementById("run-btn"),
         clear: document.getElementById("clear"),
+        endSession: document.getElementById("end-session"),
+        sessionBadge: document.getElementById("session-badge"),
         togglePass: document.getElementById("toggle-pass"),
         status: document.getElementById("status"),
         statusText: document.getElementById("status-text"),
@@ -39,6 +41,15 @@
         line.textContent = text;
         el.output.appendChild(line);
         scrollToBottom();
+    }
+
+    // Estado da sessão persistente exibido no cabeçalho do terminal.
+    function setSession(host, state) {
+        el.sessionBadge.dataset.state = state ? "on" : "off";
+        el.sessionBadge.textContent = state ? `sessão: ${host}` : "sessão: —";
+        el.sessionBadge.title = state
+            ? `Shell viva em ${host}; os comandos seguintes rodam nela.`
+            : "Sessão SSH persistente por usuário/host/porta";
     }
 
     function markInvalid(input) {
@@ -164,8 +175,18 @@
 
             const output = (data.COMMAND ?? "").replace(/\s+$/, "");
             print(output.length ? output : "(sem saída)", "out");
-            print(`✓ concluído em ${elapsed} ms`, "ok");
-            setStatus("done", "Concluído");
+
+            const code = Number.isInteger(data.exit_code) ? data.exit_code : 0;
+            const alvo = `${conn.user}@${conn.ip}:${conn.porta}`;
+            setSession(alvo, true);
+
+            if (code === 0) {
+                print(`✓ concluído em ${elapsed} ms`, "ok");
+                setStatus("done", "Concluído");
+            } else {
+                print(`✖ saiu com código ${code} em ${elapsed} ms`, "err");
+                setStatus("error", `Código ${code}`);
+            }
         } catch (error) {
             print(`✖ Não foi possível contatar a API: ${error.message}`, "err");
             print("Verifique se o servidor está rodando em https://localhost:9071", "muted");
@@ -218,6 +239,34 @@
         el.output.innerHTML = "";
         print("Terminal limpo. Pronto para um novo comando.", "muted");
         el.command.focus();
+    });
+
+    el.endSession.addEventListener("click", async () => {
+        const ip = el.ip.value.trim();
+        const user = el.user.value.trim();
+        const porta = Number(el.porta.value);
+        const alvo = `${user}@${ip}:${porta}`;
+
+        if (!ip || !user) {
+            print("⚠ Preencha host e usuário para encerrar a sessão.", "err");
+            return;
+        }
+
+        try {
+            const response = await fetch("/session", {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ user, ip, porta }),
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+            setSession(alvo, false);
+            print(`sessão encerrada: ${alvo}`, "muted");
+            setStatus("idle", "Pronto");
+        } catch (error) {
+            print(`✖ Não foi possível encerrar a sessão: ${error.message}`, "err");
+            setStatus("error", "Falhou");
+        }
     });
 
     el.togglePass.addEventListener("click", () => {
