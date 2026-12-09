@@ -265,6 +265,18 @@ body {
     color: var(--muted-2);
 }
 
+.field label .optional {
+    margin-left: 6px;
+    padding: 1px 5px;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.03em;
+    text-transform: none;
+    color: var(--muted-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+}
+
 .field input {
     width: 100%;
     padding: 9px 11px;

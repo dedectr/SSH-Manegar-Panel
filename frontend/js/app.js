@@ -93,10 +93,6 @@
             markInvalid(el.user);
             return { error: "Informe o usuário SSH." };
         }
-        if (!password) {
-            markInvalid(el.password);
-            return { error: "Informe a senha SSH." };
-        }
         if (!Number.isInteger(porta) || porta < 1 || porta > 65535) {
             markInvalid(el.porta);
             return { error: "A porta precisa estar entre 1 e 65535." };

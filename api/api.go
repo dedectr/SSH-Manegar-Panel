@@ -26,7 +26,7 @@ func Rotas(router *gin.Engine) {
 		conn, err := sshN.ConnSSH()
 		if err != nil {
 			ctx.JSON(http.StatusGatewayTimeout, gin.H{
-				"error": "Falha em Criar um server verifique as credencias",
+				"error": "Falha ao conectar: verifique credenciais, chave SSH e known_hosts",
 			})
 			return
 		}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/dedectr/SSH-Manegar-Panel/api"
 	"github.com/dedectr/SSH-Manegar-Panel/api/models"
@@ -32,6 +33,7 @@ func main() {
 	trustChrome := flag.Bool("trust-chrome", false, "instala o certificado local no Chrome/Chromium do usuário e sai")
 	showVersion := flag.Bool("version", false, "mostra a versão e sai")
 	certDirFlag := flag.String("cert-dir", "", "diretório dos certificados TLS (padrão: PANELSSH_HOME ou ~/.config/panelssh)")
+	portFlag := flag.String("port", "9071", "porta de escuta do painel (ex.: 9071 ou :9071)")
 	flag.Parse()
 
 	if *showVersion {
@@ -86,8 +88,13 @@ func main() {
 		log.Println("Aviso:", tlls.TrustHint(filesCert.Cert))
 	}
 
-	log.Printf("PanelSSH %s rodando em https://localhost:9071/", version)
-	if err := router.RunTLS(":9071", filesCert.Cert, filesCert.Key); err != nil {
+	address := *portFlag
+	if !strings.HasPrefix(address, ":") {
+		address = ":" + address
+	}
+
+	log.Printf("PanelSSH %s rodando em https://localhost%s/", version, address)
+	if err := router.RunTLS(address, filesCert.Cert, filesCert.Key); err != nil {
 		log.Fatalf("Erro ao iniciar o servidor: %v", err)
 	}
 }
