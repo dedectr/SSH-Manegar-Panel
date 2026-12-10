@@ -82,7 +82,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("Erro ao carregar o frontend embutido: %v", err)
 	}
-	router.StaticFS("/", http.FS(web))
+
+	// O frontend é servido como fallback: as rotas registradas (/cmd, /session,
+	// /ws) têm prioridade. Isso evita o conflito do catch-all do StaticFS com
+	// rotas como /ws.
+	arquivos := http.FileServer(http.FS(web))
+	router.NoRoute(func(ctx *gin.Context) {
+		if ctx.Request.Method != http.MethodGet && ctx.Request.Method != http.MethodHead {
+			ctx.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		arquivos.ServeHTTP(ctx.Writer, ctx.Request)
+	})
 
 	// API: POST /cmd e DELETE /session
 	api.Rotas(router, *cmdTimeout, *sessionIdle)

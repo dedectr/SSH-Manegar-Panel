@@ -89,6 +89,8 @@ func startTestSSHServer(t *testing.T, authorize func(xssh.PublicKey) bool) (int,
 								channel.Write([]byte("ola\n"))
 								channel.SendRequest("exit-status", false, xssh.Marshal(struct{ Status uint32 }{0}))
 								return
+							case "pty-req", "window-change", "env":
+								req.Reply(true, nil)
 							case "shell":
 								// Shell real: as sessões persistentes do painel
 								// esperam um /bin/sh do outro lado.
@@ -121,7 +123,6 @@ func rodaShellLocal(channel xssh.Channel) {
 	if err := cmd.Start(); err != nil {
 		return
 	}
-	println("DEBUG shell pid:", cmd.Process.Pid)
 
 	status := 0
 	if err := cmd.Wait(); err != nil {

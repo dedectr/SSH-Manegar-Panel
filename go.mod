@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/gin-gonic/gin v1.12.0
+	github.com/gorilla/websocket v1.5.3
 	golang.org/x/crypto v0.60.0
 )
 

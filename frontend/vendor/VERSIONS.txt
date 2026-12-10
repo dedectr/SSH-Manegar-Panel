@@ -1,0 +1,14 @@
+Bibliotecas vendorizadas (sem CDN). Versões fixadas para builds reprodutíveis.
+
+xterm.js (@xterm/xterm) 5.5.0
+  https://www.npmjs.com/package/@xterm/xterm/v/5.5.0
+  Arquivos: xterm.js, xterm.css
+  Licença: MIT (LICENSE.xterm)
+
+@xterm/addon-fit 0.10.0
+  https://www.npmjs.com/package/@xterm/addon-fit/v/0.10.0
+  Arquivo: addon-fit.js
+  Licença: MIT (mesma família do xterm.js)
+
+Para atualizar: troque os arquivos pelas versões novas, ajuste os números acima,
+rode `make build` (o frontend é embutido no binário) e teste o terminal.

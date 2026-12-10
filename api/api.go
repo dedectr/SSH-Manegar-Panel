@@ -18,6 +18,9 @@ import (
 func Rotas(router *gin.Engine, cmdTimeout, sessionIdle time.Duration) {
 	sessoes := ssh.NewManager(cmdTimeout, sessionIdle)
 
+	// Terminal interativo (PTY) via WebSocket.
+	router.GET("/ws", TerminalWS)
+
 	router.POST("/cmd", func(ctx *gin.Context) {
 		srv := models.SSH{}
 

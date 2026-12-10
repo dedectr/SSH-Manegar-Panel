@@ -16,7 +16,7 @@ Painel web para executar comandos em máquinas remotas via SSH, direto do navega
 5. [Instalação](#instalação)
 6. [Primeira execução](#primeira-execução)
 7. [Autenticação SSH](#autenticação-ssh)
-8. [Sessão SSH persistente](#sessão-ssh-persistente)
+8. [Sessão SSH persistente (API `/cmd`)](#sessão-ssh-persistente-api-cmd)
 9. [Entendendo o certificado TLS](#entendendo-o-certificado-tls)
 10. [Flags de linha de comando](#flags-de-linha-de-comando)
 11. [Comandos do Makefile](#comandos-do-makefile)
@@ -34,60 +34,66 @@ Painel web para executar comandos em máquinas remotas via SSH, direto do navega
 
 ## O que é o PanelSSH
 
-O PanelSSH resolve um problema simples: você quer rodar um comando em outra máquina, mas não quer (ou não pode) abrir um terminal SSH naquele momento. Em vez disso, você abre uma página no navegador, informa host, porta, usuário e senha uma vez, e digita comandos como em um terminal.
+O PanelSSH é um terminal SSH no navegador. Você abre a página, informa host, porta e usuário, clica em **Conectar** e cai direto no prompt da máquina remota — com PTY de verdade, cores, `vim`, `htop`, `tmux`, completar com `Tab`, tudo o que um terminal normal faz.
 
 ```
-┌──────────────┐   HTTPS :9071    ┌──────────────────┐   SSH :22    ┌──────────────────┐
+┌──────────────┐  HTTPS :9071     ┌──────────────────┐   SSH :22    ┌──────────────────┐
 │  Navegador   │ ───────────────▶ │  PanelSSH (Go)   │ ───────────▶ │  Host de destino │
-│  (frontend)  │ ◀─────────────── │  API /cmd + SSH  │ ◀─────────── │  (servidor SSH)  │
-└──────────────┘   JSON + HTML    └──────────────────┘   stdout/err └──────────────────┘
+│  xterm.js    │ ◀─────────────── │  /ws + PTY       │ ◀─────────── │  (servidor SSH)  │
+└──────────────┘  WebSocket       └──────────────────┘   bytes      └──────────────────┘
 ```
 
 Três coisas importantes sobre o desenho:
 
-- O navegador **nunca fala SSH**. Ele fala JSON com o servidor Go.
-- O servidor Go é quem abre a conexão SSH de verdade, usando a biblioteca `golang.org/x/crypto/ssh`.
-- O servidor é **stateless**: cada comando abre e fecha a própria conexão SSH. Não existe sessão persistente entre um comando e outro.
+- O navegador **nunca fala SSH**. Ele fala WebSocket (bytes do terminal + JSON de controle) com o servidor Go.
+- O servidor Go é quem abre a conexão SSH de verdade, usando `golang.org/x/crypto/ssh`, e pede um **PTY** (`xterm-256color`) com as dimensões da tela do navegador.
+- Existem dois caminhos: o **terminal interativo** em `/ws` (uso normal da página) e a **API `POST /cmd`** (automação, scripts, `curl`), que usa uma shell persistente sem TTY.
 
 ## Como funciona por dentro
 
-O caminho completo de um comando, passo a passo:
+### Terminal interativo (o caminho da página)
 
-1. **Você preenche o formulário** (host, porta, usuário, senha) e digita um comando. Esses dados ficam só na memória da página — exceto host, porta e usuário, que são salvos no `localStorage` do navegador para conveniência.
-2. **O frontend valida** os campos (host vazio, porta fora de 1–65535, comando vazio) e faz `fetch("POST /cmd")` com um JSON.
-3. **O Gin recebe a requisição** em `api/api.go`, valida o JSON e monta um `models.SSH`.
-4. **`api/ssh/controllerssh.go`** abre a conexão:
-   - garante que `~/.ssh/known_hosts` existe (cria vazio se não existir);
-   - monta os métodos de autenticação: **ssh-agent**, chaves de `~/.ssh` e, por último, **senha**;
-   - usa `knownhosts.New(...)` como `HostKeyCallback`, ou seja, a chave do host é conferida contra o arquivo.
-5. **A camada de sessão** (`api/ssh/session.go`) procura uma shell viva para aquele `usuário@host:porta`. Se não existir, abre a conexão SSH e chama `Session.Shell()`; se existir, reaproveita.
-6. **O comando é enviado para a shell** seguido de um marcador aleatório: `printf '<marcador>%s\n' "$?"`. Tudo o que chegar antes do marcador é a saída; o número depois dele é o código de saída.
-7. **`exec 2>&1` na abertura da shell** une `stderr` ao `stdout`, então a saída aparece na ordem real em que o programa escreveu.
-8. **O servidor responde** `200` com `{"message":"OK","COMMAND":"<saída>","exit_code":0}` ou um erro com status apropriado.
-9. **O frontend imprime** o comando e a saída, mostra o código de saída e atualiza o selo de sessão.
+1. **Você preenche o formulário** e clica em Conectar. Usuário, host e porta são salvos no `localStorage`; a senha fica só na memória da página.
+2. **O xterm.js abre o WebSocket** em `wss://<painel>/ws` e manda a primeira mensagem, em JSON, com `user`, `ip`, `porta`, `password`, `cols` e `rows`.
+3. **O servidor autentica e abre o SSH** (`api/ssh/controllerssh.go` + `auth.go`): ssh-agent, chaves de `~/.ssh` e, por último, senha. A host key é conferida contra `~/.ssh/known_hosts`.
+4. **`api/ssh/terminal.go` pede o PTY** com `RequestPty("xterm-256color", rows, cols, ...)` e chama `Session.Shell()`. A partir daí, `stdout` e `stderr` vão para o mesmo pipe, porque na tela é um terminal só.
+5. **Ponte bidirecional** (`api/terminal.go`): saída do servidor vira frames **binários** para o navegador; teclas do navegador viram bytes para o `stdin` remoto. Frames de **texto** carregam controle — hoje, `{"type":"resize","cols":…,"rows":…}`, traduzido em `WindowChange` no PTY.
+6. **Redimensionamento**: o `FitAddon` recalcula colunas/linhas quando a janela muda (ou entra em tela cheia) e o navegador avisa o servidor; o `stty size` remoto acompanha na hora.
+7. **Fim da sessão**: quando o shell remoto sai (ou a conexão cai), o servidor manda `{"type":"exit"}` e fecha o WebSocket. O terminal mostra o aviso e o formulário volta.
 
-Consequências desse desenho (bom saber antes de usar):
+### API `POST /cmd` (automação)
 
-- **Latência**: só o primeiro comando paga handshake e autenticação. Os seguintes vão direto na shell já aberta — normalmente poucos milissegundos.
-- **Estado preservado**: `cd /tmp`, `export FOO=bar` e até funções definidas no shell sobrevivem entre comandos do mesmo host.
-- **Uma sessão por destino**: a chave é `usuário@host:porta`. Requisições do mesmo destino são serializadas, então duas abas no mesmo host entram em fila.
-- **Expiração por inatividade**: a shell é encerrada após `-session-idle` (padrão `10m`). O próximo comando simplesmente abre outra.
-- **Timeout por comando**: `-cmd-timeout` (padrão `60s`). Se estourar, a sessão é encerrada para não deixar processo travado do outro lado.
-- **Sem TTY**: a shell não é interativa. `vim`, `less` e `top` sem `-b` não funcionam; use `top -b -n 1`, `systemctl status`, etc.
-- **Cuidado com comandos que leem stdin**: a shell lê os próprios comandos da entrada padrão, então um programa que leia stdin sem argumento (por exemplo `cat` sozinho) pode engolir o marcador e travar até o timeout. Prefira `cat arquivo` ou `comando < /dev/null`.
+1. **O cliente envia** `POST /cmd` com `user`, `ip`, `porta`, `password` e `COMMAND`.
+2. **`api/ssh/session.go`** procura uma shell viva para aquele `usuário@host:porta`; se não existir, abre uma (`Session.Shell()`).
+3. **O comando é enviado** seguido de um marcador aleatório: `printf '<marcador>%s\n' "$?"`. Tudo o que chegar antes do marcador é a saída; o número depois dele é o código de saída.
+4. **`exec 2>&1`** na abertura da shell une `stderr` ao `stdout`, preservando a ordem real.
+5. **A resposta** é `{"message":"OK","COMMAND":"<saída>","exit_code":0}`.
+
+Consequências do modo `/cmd` (diferente do terminal):
+
+- **Latência**: só o primeiro comando paga handshake; os seguintes vão direto na shell já aberta.
+- **Estado preservado**: `cd /tmp`, `export FOO=bar` e funções sobrevivem entre comandos do mesmo host.
+- **Uma sessão por destino**: a chave é `usuário@host:porta`; requisições do mesmo destino são serializadas.
+- **Expiração por inatividade**: `-session-idle` (padrão `10m`).
+- **Timeout por comando**: `-cmd-timeout` (padrão `60s`); se estourar, a sessão é encerrada.
+- **Sem TTY**: para comandos interativos, use o terminal da página. Na API, prefira `top -b -n 1`, `systemctl status`, etc.
+- **Cuidado com comandos que leem stdin**: um programa que leia stdin sem argumento (`cat` sozinho) pode engolir o marcador e travar até o timeout.
 
 ## Funcionalidades
 
-- Terminal web com histórico de comandos (`↑` / `↓`), `Enter` e botão de limpar.
-- **Sessão SSH persistente**: `cd`, variáveis e funções sobrevivem entre comandos do mesmo host.
-- **Código de saída** de cada comando, exibido no terminal e devolvido pela API.
-- Frontend embutido no binário com `//go:embed` — funciona instalado em qualquer diretório.
+- **Terminal interativo de verdade**: PTY remoto (`xterm-256color`) com cores, `vim`, `htop`, `tmux`, `Tab` e atalhos — tudo renderizado pelo xterm.js.
+- **Redimensionamento automático**: a tela do navegador manda `cols`/`rows` para o PTY; `stty size` acompanha.
+- **Três temas** (Grafite, Clássico e Claro) que trocam também a paleta do terminal, com preferência salva e atalho por URL (`?theme=claro`).
+- **Histórico de conexões** em `localStorage` (usuário, host e porta — nunca a senha).
+- **Sessão SSH persistente** na API: `cd`, variáveis e funções sobrevivem entre comandos do mesmo host.
+- **Código de saída** por comando na API (`exit_code`).
+- Frontend embutido no binário com `//go:embed`, incluindo o xterm.js vendorizado — funciona instalado em qualquer diretório, **sem CDN**.
 - HTTPS com certificado autoassinado gerado automaticamente no primeiro start.
 - Autenticação automática por **ssh-agent** e chaves de `~/.ssh` — a senha é opcional.
 - Verificação de host key via `~/.ssh/known_hosts` (hosts desconhecidos são recusados).
 - Instalação do certificado no trust store do sistema ou no Chrome/Chromium via linha de comando.
-- Senha nunca é gravada: o `localStorage` guarda apenas host, porta e usuário.
-- Interface responsiva, tema escuro corporativo, sem dependências externas (nem Google Fonts).
+- Senha nunca é gravada.
+- Interface responsiva, sem fontes externas.
 - Modo `release` do Gin, logs enxutos e sem avisos de desenvolvimento.
 
 ## Requisitos
@@ -202,9 +208,11 @@ Se a chave não puder ser aberta, o log mostra o motivo (`Chave SSH ignorada (..
 
 Nada foi removido: se você preencher a senha e o servidor aceitar autenticação por senha, funciona como antes. O campo agora é **opcional**, porque chave e agente são tentados primeiro.
 
-## Sessão SSH persistente
+## Sessão SSH persistente (API `/cmd`)
 
-Os comandos não abrem uma conexão nova a cada execução: o painel mantém **uma shell viva por destino** e manda os comandos para ela. Na prática:
+Esta seção é sobre a **API `POST /cmd`**, usada por scripts e automação. O terminal da página não usa esse mecanismo: ele tem uma sessão própria por WebSocket, com PTY. Se o que você quer é um shell interativo, abra a página e clique em **Conectar**.
+
+Na API, os comandos não abrem uma conexão nova a cada execução: o painel mantém **uma shell viva por destino** e manda os comandos para ela. Na prática:
 
 ```text
 $ cd /var/log
@@ -239,7 +247,7 @@ O leitor acumula tudo até encontrar o marcador. Isso evita depender de prompt, 
 
 | Situação | O que acontece |
 |----------|----------------|
-| `DELETE /session` (botão **Encerrar sessão**) | a shell é fechada na hora; o próximo comando abre outra |
+| `DELETE /session` | a shell é fechada na hora; o próximo comando abre outra |
 | `-session-idle` sem uso | a shell é fechada na próxima chamada |
 | `-cmd-timeout` estourado | o comando é abandonado e a shell é encerrada |
 | o servidor remoto derrubou a conexão | a próxima escrita falha; o painel abre outra sessão e repete **uma vez** |
@@ -248,7 +256,7 @@ O leitor acumula tudo até encontrar o marcador. Isso evita depender de prompt, 
 ### Detalhes que valem saber
 
 - **Nada é executado duas vezes por acidente**: a repetição automática só acontece quando a escrita falha antes de o comando ser entregue. Timeout nunca repete.
-- **Sem TTY**: programas de tela cheia não funcionam. `top -b -n 1`, `watch -n 1 comando` e afins funcionam.
+- **Sem TTY na API**: na rota `/cmd`, programas de tela cheia não funcionam (`top -b -n 1`, `watch -n 1 comando` e afins funcionam). Para interativo, use o terminal da página.
 - **Shell do usuário**: o painel usa o shell de login do destino (normalmente `bash`). Ele precisa entender `$?` e `printf`, o que cobre as shells POSIX.
 - **Isolamento**: não há separação por navegador. Todos que abrirem o painel apontando para o mesmo `usuário@host:porta` compartilham a mesma shell. Sem autenticação no painel, isso é o esperado — mas vale ter em mente.
 
@@ -366,6 +374,11 @@ sudo ./bin/panelssh -trust
 | `make` | Lista todos os alvos com descrição. |
 | `make build` | Compila `bin/panelssh` com `-trimpath` e versão injetada. |
 | `make run` | Executa com `go run`, sem gerar binário. |
+| `make start` | Compila e sobe o painel em background, com log em `~/.config/panelssh/panel.log`. |
+| `make stop` | Para o painel (vale para qualquer processo `panelssh`). |
+| `make restart` | `stop` + `start`. |
+| `make status` | Mostra PID, versão, porta em escuta e a resposta HTTP. |
+| `make logs` | Acompanha o log em tempo real (`tail -f`). |
 | `make install` | Compila e instala `panelssh` no `GOBIN`. |
 | `make fmt` | Formata o código com `gofmt`. |
 | `make vet` | Roda a análise estática do `go vet`. |
@@ -376,6 +389,24 @@ sudo ./bin/panelssh -trust
 | `make trust` | Mostra o comando para confiar no certificado. |
 | `make clean` | Remove `bin/`. |
 | `make version` | Mostra a versão calculada (via `git describe`). |
+
+Exemplo de ciclo completo:
+
+```bash
+make start            # sobe na 9071 em background
+make status           # pid, versão, porta e HTTP 200
+make logs             # acompanha o log (Ctrl+C sai sem parar o painel)
+make restart          # depois de um rebuild
+make stop             # encerra
+
+make start PORT=9072  # sobe em outra porta
+```
+
+Detalhes:
+
+- `make start` roda com `setsid`, então o painel continua vivo depois que o terminal fecha.
+- O log é cumulativo — `make logs` mostra as últimas 30 linhas e segue.
+- `make stop` usa `pkill -x panelssh`, ou seja, encerra **qualquer** instância com esse nome, inclusive uma aberta em primeiro plano em outro terminal.
 
 A versão vem de:
 
@@ -388,27 +419,65 @@ Ou seja: o binário compilado sabe de qual commit veio (`./bin/panelssh -version
 
 ## A interface do painel
 
+A página é um terminal em tela cheia com uma barra de conexão fina no topo.
+
 | Elemento | Comportamento |
 |----------|---------------|
+| **Usuário** | usuário SSH; salvo no `localStorage` |
 | **Host ou IP** | endereço do destino; salvo no `localStorage` |
 | **Porta** | 1–65535, padrão `22`; salva no `localStorage` |
-| **Usuário** | usuário SSH; salvo no `localStorage` |
 | **Senha** | opcional; vale como senha SSH ou passphrase da chave, e fica só na memória da página |
-| **Terminal** | saída dos comandos, com rolagem automática |
-| **Selo de sessão** | mostra `sessão: usuário@host:porta` quando existe uma shell viva |
-| **Encerrar sessão** | fecha a shell do host preenchido no formulário |
-| **Barra de comando** | `Enter` (ou `Ctrl+Enter`) executa o comando |
-| **Limpar saída** | apaga o histórico visual |
-| **Indicador de estado** | `Pronto`, `Executando…`, `Concluído`, `Falhou`, `Sem conexão`, `Faltam dados` |
+| **Histórico** | conexões recentes (`usuário@host:porta`) para preencher o formulário com um clique |
+| **Conectar** | abre o WebSocket e o PTY remoto |
+| **Desconectar** | encerra a sessão e volta ao formulário |
+| **Indicador de estado** | `Desconectado`, `Conectando…`, `Conectado`, `Falhou` |
+| **Tema** | Grafite, Clássico e Claro — troca a interface e a paleta do terminal |
+| **Limpar** | apaga o conteúdo visível do terminal |
+| **Baixar log** | baixa o buffer atual do terminal como `.log` |
+| **Tela cheia** | expande o terminal para a janela inteira (`Esc` sai) |
 
-Atalhos:
+Dentro do terminal valem os atalhos do próprio shell (`Ctrl+C`, `Ctrl+D`, `Tab`, `↑`/`↓`, etc.) e a seleção/cópia normal do navegador.
 
-- `Enter` executa; `Ctrl` + `Enter` (ou `Cmd` + `Enter` no macOS) também.
-- `↑` / `↓` navegam pelo histórico de comandos enviados nesta página.
+### Temas
 
-Cores das linhas: azul = comando enviado, cinza = saída, verde = sucesso, vermelho = erro, cinza-claro = dica.
+| Tema | Quando usar |
+|------|-------------|
+| **Grafite** | padrão; cinza escuro corporativo, bom para uso o dia todo |
+| **Clássico** | preto e verde, para quem gosta do terminal tradicional |
+| **Claro** | fundo branco e alto contraste, melhor no sol ou em projetor |
+
+A troca é imediata e fica salva em `localStorage`. Também dá para abrir já em um tema: `https://localhost:9071/?theme=claro` (`grafite`, `classico` ou `claro`).
 
 ## API
+
+### `WebSocket /ws` (terminal interativo)
+
+É o canal usado pela página. O handshake é:
+
+1. Abra o WebSocket em `wss://localhost:9071/ws`.
+2. Envie **uma mensagem de texto** com os dados de conexão:
+
+```json
+{
+  "user": "usuario",
+  "ip": "192.168.0.10",
+  "porta": 22,
+  "password": "senha",
+  "cols": 120,
+  "rows": 30
+}
+```
+
+3. O servidor responde `{"type":"ready","user":"…","host":"…","port":22}` e a partir daí:
+   - frames **binários** = bytes crus do terminal (saída do servidor / teclas do cliente);
+   - frames de **texto** = controle. Hoje: `{"type":"resize","cols":120,"rows":40}`.
+4. No fim, o servidor envia `{"type":"exit"}` e fecha o socket. Em falha de conexão, envia `{"type":"error","error":"…"}` e fecha.
+
+Detalhes:
+
+- `cols`/`rows` são opcionais; sem eles o PTY nasce com `80x24`.
+- `Origin` diferente do host do painel é recusado (proteção simples contra *cross-site WebSocket hijacking*).
+- A sessão fecha quando o WebSocket fecha: não há reconexão automática.
 
 ### `POST /cmd`
 
@@ -502,22 +571,25 @@ curl -s --cacert ~/.config/panelssh/cert.pem -X POST https://localhost:9071/cmd 
 SSH-Manegar-Panel/
 ├── main.go                     # entradas, flags, embed, TLS e loop do servidor
 ├── api/
-│   ├── api.go                  # rotas POST /cmd e DELETE /session
+│   ├── api.go                  # rotas POST /cmd, DELETE /session e GET /ws
+│   ├── terminal.go             # WebSocket <-> PTY (binário + controle/JSON)
 │   ├── models/
 │   │   ├── SSH.go              # payload da requisição
 │   │   └── Certfiles.go        # caminhos de cert.pem e key.pem
 │   └── ssh/
 │       ├── controllerssh.go    # conexão SSH e credenciais de host
 │       ├── session.go          # shell persistente, marcador, timeout e manager
+│       ├── terminal.go         # conexão com PTY, leitura/escrita e resize
 │       ├── auth.go             # agente, chaves de ~/.ssh e senha
-│       └── *_test.go           # testes de auth, handshake e sessão
+│       └── *_test.go           # testes de auth, handshake, sessão e terminal
 ├── tls/
 │   ├── certifica.go            # geração do certificado autoassinado
 │   └── curlacess.go            # client HTTP confiável, trust store e NSS
 ├── frontend/
 │   ├── index.html              # interface (embutida no binário)
-│   ├── css/style.css           # tema grafite, sem fontes externas
-│   └── js/app.js               # validação, histórico e chamadas à API
+│   ├── css/style.css           # layouts e os três temas
+│   ├── js/app.js               # xterm.js, WebSocket, resize, temas e histórico
+│   └── vendor/                 # xterm.js + addon-fit + CSS (sem CDN)
 ├── Makefile
 ├── go.mod / go.sum
 └── README.md
@@ -526,13 +598,15 @@ SSH-Manegar-Panel/
 O que cada arquivo faz:
 
 - **`main.go`** — lê as flags, decide onde ficam os certificados (com migração dos antigos), liga o modo `release` do Gin, embute e serve o frontend, registra as rotas e chama `RunTLS`.
-- **`api/api.go`** — recebe o JSON, aciona o gerenciador de sessões e converte cada falha em um status HTTP com mensagem.
+- **`api/api.go`** — recebe o JSON, aciona o gerenciador de sessões e converte cada falha em um status HTTP com mensagem; registra `/ws`.
+- **`api/terminal.go`** — o WebSocket: lê o handshake, abre o `Terminal`, faz a ponte binária nos dois sentidos, trata `resize`, ping/pong e `exit`.
 - **`api/ssh/controllerssh.go`** — `ConnSSH()`, `NewSessionSSH()`, `Execute()` e `Disconnect()` — a conexão crua. Também garante `~/.ssh/known_hosts`.
-- **`api/ssh/session.go`** — o coração do modo persistente: `Manager` (uma shell por destino), marcador aleatório, timeout, expiração por inatividade e reabertura automática.
+- **`api/ssh/session.go`** — o modo persistente da API: `Manager` (uma shell por destino), marcador aleatório, timeout, expiração por inatividade e reabertura automática.
+- **`api/ssh/terminal.go`** — o modo interativo: `RequestPty`, `Shell`, `io.Pipe` unindo `stdout`/`stderr`, `WindowChange` e fechamento limpo.
 - **`api/ssh/auth.go`** — seleção de métodos de autenticação (`authMethods`), leitura de chaves (`keyAuth`), busca em `~/.ssh` (`keyFiles`) e conexão com o agent (`agentAuth`).
 - **`tls/certifica.go`** — gera chave RSA e certificado com SAN para `localhost`, `127.0.0.1` e `::1`.
 - **`tls/curlacess.go`** — utilitários para confiar no certificado: `LocalHTTPClient`, `SystemTrusted`, `InstallSystemTrust`, `InstallChromeTrust`.
-- **`frontend/`** — HTML/CSS/JS puro, sem framework e sem requisições externas.
+- **`frontend/`** — HTML/CSS/JS puro, sem framework e sem requisições externas. O xterm.js e o addon-fit ficam em `frontend/vendor/` (licença MIT, arquivo `LICENSE.xterm`).
 
 ## Como estender o projeto
 
@@ -584,10 +658,13 @@ O painel executa **qualquer** comando que o usuário SSH tenha permissão de rod
 | `Falha em Criar um server verifique as credencias` | senha/usuário/porta errados ou host key ausente | teste `ssh usuario@host` no terminal |
 | `Falha em Criar uma session` | limite de sessões do sshd ou conexão caiu | verifique `/var/log/auth.log` no destino |
 | `Falha em executar o comando` | comando inexistente ou retornou erro | rode o mesmo comando manualmente |
-| Página abre mas assets quebram | binário compilado antes de alterar o frontend | `make build` novamente |
+| Página abre mas assets quebram (404 em `vendor/xterm.js`) | binário compilado antes de alterar o frontend | `make build` novamente |
+| `conexão encerrada` logo após conectar | sshd fechou o channel ou o PTY não foi aceito | veja o log do painel e teste `ssh -tt usuario@host` |
 | `open .../key.pem: permission denied` | `~/.config/panelssh` com dono errado (ex.: gerado com `sudo`) | `sudo chown -R $USER ~/.config/panelssh` |
 | Chrome continua reclamando após `-trust-chrome` | navegador não foi reiniciado | feche todas as janelas e abra de novo |
-| Comando interativo trava | sessão sem TTY | use versão não interativa (`top -b -n 1`) |
+| Comando interativo trava na API | `/cmd` usa shell sem TTY | use o terminal da página ou a versão não interativa (`top -b -n 1`) |
+| Terminal em branco, sem prompt | falha silenciosa no WebSocket ou asset não carregado | abra o console do navegador; confira `GET /ws` no log do painel |
+| `Falha ao conectar` no terminal | credenciais, chave ou `known_hosts` | teste `ssh usuario@host` no terminal |
 | `Comando excedeu o tempo limite` | passou de `-cmd-timeout` (ou o comando ficou lendo stdin) | aumente `-cmd-timeout` ou use `comando < /dev/null` |
 | `cat` sozinho trava | leu stdin da shell e engoliu o marcador | use `cat arquivo` ou dê `< /dev/null` |
 | `cd` não parece valer | host, porta ou usuário diferentes entre os comandos | a sessão é por `usuário@host:porta`; confira o formulário |
@@ -604,11 +681,11 @@ openssl s_client -connect localhost:9071 -CAfile ~/.config/panelssh/cert.pem < /
 
 Limitações conhecidas:
 
-- Sem autenticação no painel — quem abre a página e conhece as credenciais executa comandos.
+- Sem autenticação no painel — quem abre a página e conhece as credenciais ganha um shell na máquina.
 - Sem encaminhamento de agente (o agent só é usado para autenticar o painel).
-- Sem TTY, logo sem comandos interativos (`vim`, `top`, `less`).
-- Comandos que leem stdin podem consumir o marcador e travar até o timeout.
-- A shell precisa entender `$?` e `printf` (shells POSIX em geral).
+- Uma aba = uma sessão: fechar ou recarregar a página encerra o shell remoto (não há reconexão automática).
+- O terminal interativo usa uma conexão SSH própria; ele não compartilha a shell persistente da API `/cmd`.
+- Na API `/cmd` (sem TTY), comandos que leem stdin podem consumir o marcador e travar até o timeout, e a shell precisa entender `$?` e `printf` (shells POSIX em geral).
 - As sessões vivem só na memória: reiniciar o painel fecha todas.
 - O `.env.example` existe, mas o `.env` ainda **não** é lido.
 
@@ -620,8 +697,10 @@ Roadmap:
 - [x] Timeout por comando e expiração por inatividade.
 - [ ] Múltiplos hosts salvos com apelidos.
 - [ ] Limite de saída por comando.
-- [ ] Suporte a TTY opcional (comandos interativos).
-- [x] Testes de autenticação, handshake e sessão.
+- [x] Terminal interativo com PTY e WebSocket.
+- [x] Terminal no navegador com xterm.js e redimensionamento.
+- [x] Três temas de interface.
+- [x] Testes de autenticação, handshake, sessão e terminal.
 - [ ] Testes de HTTP para a camada de API.
 - [ ] Configuração via `.env`.
 
